@@ -10,7 +10,7 @@ require (
 	github.com/zmb3/spotify/v2 v2.4.3
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/term v0.48.0
-	mvdan.cc/xurls/v2 v2.6.0
+	mvdan.cc/xurls/v2 v2.7.0
 )
 
 require (
