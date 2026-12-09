@@ -6,7 +6,7 @@ gotestsum = "1.13.0"
 shfmt = "latest"
 svu = "3.4.4"
 git-cliff = "2.14.2"
-go = "1.27.4"
+go = "1.27.5"
 ## <<Stencil::Block(extraTools)>>
 
 ## <</Stencil::Block>>
