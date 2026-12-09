@@ -1,6 +1,6 @@
 [tools]
 dprint = "0.66.3"
-golangci-lint = "2.15.0"
+golangci-lint = "2.16.0"
 goreleaser = "2.20.5"
 gotestsum = "1.13.0"
 shfmt = "latest"
