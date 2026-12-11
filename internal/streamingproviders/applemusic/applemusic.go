@@ -23,13 +23,13 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 
-	"charm.land/log/v2"
 	"github.com/bwmarrin/discordgo"
+	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	goapplemusic "github.com/minchao/go-apple-music"
+	"go.rgst.io/jaredallard/slogext/v2"
 )
 
 var _ streamingproviders.Provider = &Provider{}
@@ -39,13 +39,11 @@ type Provider struct {
 	client *goapplemusic.Client
 }
 
-// New returns a new streamingprovider.Provider for Apple Music.
-// Requires the following environment variables:
-// - MIKU_APPLE_MUSIC_API_TOKEN
-func New(_ context.Context, _ *log.Logger) (streamingproviders.Provider, error) {
-	token := os.Getenv("MIKU_APPLE_MUSIC_API_TOKEN")
-
-	tp := goapplemusic.Transport{Token: token}
+// New returns a new streamingprovider.Provider for Apple Music using
+// the token in conf.AppleMusic.
+func New(_ context.Context, _ slogext.Logger,
+	conf *config.Config) (streamingproviders.Provider, error) {
+	tp := goapplemusic.Transport{Token: conf.AppleMusic.APIToken}
 	client := goapplemusic.NewClient(tp.Client())
 	return &Provider{client}, nil
 }

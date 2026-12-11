@@ -2,7 +2,7 @@
     <img src=".github/images/example.png" alt="miku example" width="300" />
 
 <p>
-	<em>A Discord bot to convert media links (e.g., Spotify, Apple Music) between each other.</em>
+	<em>A Discord and Fluxer bot to convert media links (e.g., Spotify, Apple Music) between each other.</em>
 </p>
 
 <a href="https://github.com/jaredallard/miku/releases">
@@ -20,8 +20,13 @@
 ## Usage
 
 While each provider has its own authentication requirements, the bot
-will at minimum require a Discord bot. To create one, follow the steps
-below:
+will at minimum require a Discord or Fluxer bot. A single process
+connects to one platform, chosen with `MIKU_PLATFORM` (`discord` by
+default, or `fluxer`). Run two instances to serve both.
+
+### Discord
+
+To create a Discord bot, follow the steps below:
 
 1. Create a new Discord bot with the following scopes:
 
@@ -40,10 +45,32 @@ below:
 Set the following environment variables:
 
 ```bash
+MIKU_PLATFORM="discord"
 MIKU_DISCORD_TOKEN="<Discord Bot Token From Step 3>"
-# Optional: Limit to single channel.
+# The channel to watch for links in.
 MIKU_DISCORD_CHANNEL_ID="<Discord Channel ID>"
 ```
+
+### Fluxer
+
+1. Create a bot application in Fluxer and take note of its token.
+2. Add the bot to your community and allow it to view the channel, send
+   messages, embed links, add reactions, and manage messages (miku
+   deletes the original message after replying).
+
+Set the following environment variables:
+
+```bash
+MIKU_PLATFORM="fluxer"
+MIKU_FLUXER_TOKEN="<Fluxer Bot Token From Step 1>"
+# The channel to watch for links in.
+MIKU_FLUXER_CHANNEL_ID="<Fluxer Channel ID>"
+# Optional: Use a self-hosted instance. Defaults to Fluxer's.
+MIKU_FLUXER_INSTANCE_URL="https://api.fluxer.app"
+```
+
+Fluxer doesn't support message buttons yet, so links to each provider
+are shown as embed fields instead.
 
 ## Enabling Providers
 
@@ -134,8 +161,12 @@ but there are some things that can be good to know:
   cause a bad user-experience if bad data is returned.
 - The `New` function of a provider should fail if there is not enough
   information to successfully instantiate the provider. For example,
-  check auth configuration here. If it's invalid, fail. This will log a
-  warning to the user but otherwise not terminate the program.
+  check auth configuration here. If it's invalid, fail. This stops miku
+  from starting.
+- Provider configuration is read from environment variables by the
+  [`internal/config`](internal/config/config.go) package. Add a struct
+  for your provider there and read it from the `*config.Config` passed
+  to `New`.
 
 Once you've implemented the provider, you can enable it by default by
 adding it to the `New` function in `internal/handler/handler.go`. The

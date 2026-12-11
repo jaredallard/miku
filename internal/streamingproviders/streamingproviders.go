@@ -25,6 +25,8 @@ import (
 	"net/url"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/jaredallard/miku/internal/config"
+	"go.rgst.io/jaredallard/slogext/v2"
 )
 
 // Song is a music track.
@@ -62,7 +64,8 @@ type Song struct {
 // is unable to be used (e.g., no authentication) it should return an
 // error. Callers should handle the error and only fail if that provider
 // is required, otherwise consider it disabled.
-type NewProvider func(ctx context.Context) (Provider, error)
+type NewProvider func(ctx context.Context, logger slogext.Logger,
+	conf *config.Config) (Provider, error)
 
 // Info is a struct containing information about a provider. All
 // providers must return this in it's

@@ -15,70 +15,68 @@
 //
 // SPDX-License-Identifier: GPL-3.0
 
-// Package main implements the CLI wrapper for the miku discord bot.
+// Package main implements the CLI wrapper for the miku Discord/Fluxer
+// bot.
 package main
 
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"charm.land/log/v2"
-	"github.com/FedorLap2006/disgolf"
-	"github.com/bwmarrin/discordgo"
+	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/handler"
+	"github.com/jaredallard/miku/internal/platform"
 	"github.com/jaredallard/miku/internal/version"
-	"golang.org/x/term"
+	"go.rgst.io/jaredallard/slogext/v2"
 )
 
-// main implements the miku CLI.
-func main() {
-	token := os.Getenv("MIKU_DISCORD_TOKEN")
-	channelID := os.Getenv("MIKU_DISCORD_CHANNEL_ID")
-	logFormat := os.Getenv("MIKU_LOG_FORMAT")
-
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt, syscall.SIGSEGV)
-	defer cancel()
-
-	logger := log.NewWithOptions(os.Stderr, log.Options{
-		ReportCaller:    true,
-		ReportTimestamp: true,
-		Level:           log.DebugLevel,
-	})
-
-	// If we're a terminal AND log format wasn't set to text, default to
-	// JSON. Otherwise, if log format is set to JSON, use JSON.
-	//
-	//nolint:gosec // Why: not an overflow
-	if (!term.IsTerminal(int(os.Stderr.Fd())) && logFormat != "text") || logFormat == "json" {
-		logger.SetFormatter(log.JSONFormatter)
+// run starts the bot with the provided config and blocks until ctx is
+// done.
+func run(ctx context.Context, conf *config.Config,
+	logger slogext.Logger) error {
+	var pa platform.Adapter
+	switch conf.Platform {
+	case platform.Discord:
+		pa = platform.NewDiscord()
+	case platform.Fluxer:
+		logger.With("fluxer.instance_url", conf.Fluxer.InstanceURL).
+			Info("discovering fluxer instance")
+		fa, err := platform.NewFluxer(ctx, http.DefaultClient,
+			conf.Fluxer.InstanceURL)
+		if err != nil {
+			return fmt.Errorf("failed to configure fluxer: %w", err)
+		}
+		pa = fa
+	default:
+		return fmt.Errorf("unsupported platform %q", conf.Platform)
 	}
 
-	logger.With("app.version", version.Version).Info("starting miku")
-
-	bot, err := disgolf.New(token)
+	bot, err := pa.NewSession(conf.Chat().Token)
 	if err != nil {
-		log.With("err", err).Fatal("failed to create bot")
+		return fmt.Errorf("failed to create bot: %w", err)
 	}
-	bot.Identify.Intents = discordgo.MakeIntent(discordgo.IntentsGuildMessages)
 
-	h := handler.New(&handler.Config{
-		ChannelID: channelID,
-	}, logger)
+	h, err := handler.New(ctx, conf, pa, logger)
+	if err != nil {
+		return fmt.Errorf("failed to create handler: %w", err)
+	}
 
 	// Setup the main handler.
 	bot.AddHandler(h.EventHandler)
 
 	logger.Info("starting bot")
 	if err := bot.Open(); err != nil {
-		log.With("err", err).Fatal("failed to start bot")
+		return fmt.Errorf("failed to start bot: %w", err)
 	}
-	defer bot.Close() //nolint:errcheck,gosec // Why: Best effort.
+	defer bot.Close() //nolint:errcheck // Why: Best effort.
 
-	if err := bot.UpdateCustomStatus(fmt.Sprintf("Watching for music links (%s)", version.Version)); err != nil {
-		logger.With("err", err).Warn("failed to update listening status")
+	status := fmt.Sprintf("Watching for music links (%s)", version.Version)
+	if err := pa.UpdateStatus(bot, status); err != nil {
+		logger.WithError(err).Warn("failed to update status")
 	}
 
 	logger.Info("bot started")
@@ -87,4 +85,30 @@ func main() {
 	<-ctx.Done()
 
 	logger.Info("shutting down")
+
+	return nil
+}
+
+// main implements the miku CLI.
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt, syscall.SIGSEGV)
+	defer cancel()
+
+	logger := slogext.NewWithWriter(os.Stderr)
+	logger.SetLevel(slogext.DebugLevel)
+
+	conf, err := config.New(os.Environ())
+	if err != nil {
+		logger.WithError(err).Error("failed to load config")
+		os.Exit(1) //nolint:gocritic // Why: Nothing to clean up yet.
+	}
+
+	logger = logger.With("platform", conf.Platform)
+	logger.With("app.version", version.Version).Info("starting miku")
+
+	if err := run(ctx, conf, logger); err != nil {
+		logger.WithError(err).Error("miku failed")
+		cancel()
+		os.Exit(1) //nolint:gocritic // Why: cancel is called above.
+	}
 }

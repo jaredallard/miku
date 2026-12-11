@@ -22,14 +22,14 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"path"
 
-	"charm.land/log/v2"
 	"github.com/bwmarrin/discordgo"
+	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	gospotify "github.com/zmb3/spotify/v2"
 	gospotifyauth "github.com/zmb3/spotify/v2/auth"
+	"go.rgst.io/jaredallard/slogext/v2"
 	"golang.org/x/oauth2/clientcredentials"
 )
 
@@ -42,20 +42,16 @@ type Provider struct {
 	client *gospotify.Client
 }
 
-// New returns a new Spotify client using the following environment
-// variables:
-// - MIKU_SPOTIFY_CLIENT_ID
-// - MIKU_SPOTIFY_CLIENT_SECRET
-func New(ctx context.Context, _ *log.Logger) (streamingproviders.Provider, error) {
-	clientID := os.Getenv("MIKU_SPOTIFY_CLIENT_ID")
-	clientSecret := os.Getenv("MIKU_SPOTIFY_CLIENT_SECRET")
-
-	config := &clientcredentials.Config{
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
+// New returns a new Spotify client using the credentials in
+// conf.Spotify.
+func New(ctx context.Context, _ slogext.Logger,
+	conf *config.Config) (streamingproviders.Provider, error) {
+	creds := &clientcredentials.Config{
+		ClientID:     conf.Spotify.ClientID,
+		ClientSecret: conf.Spotify.ClientSecret,
 		TokenURL:     gospotifyauth.TokenURL,
 	}
-	return &Provider{gospotify.New(config.Client(ctx))}, nil
+	return &Provider{gospotify.New(creds.Client(ctx))}, nil
 }
 
 // Info returns information about this provider.

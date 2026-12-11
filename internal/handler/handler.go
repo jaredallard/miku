@@ -15,8 +15,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0
 
-// Package handler contains the main Discord-related logic for handling
-// messages.
+// Package handler contains the main logic for handling chat messages
+// on Discord and Fluxer.
 package handler
 
 import (
@@ -27,11 +27,13 @@ import (
 	"net/url"
 	"strings"
 
-	"charm.land/log/v2"
 	"github.com/bwmarrin/discordgo"
+	"github.com/jaredallard/miku/internal/config"
+	"github.com/jaredallard/miku/internal/platform"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	"github.com/jaredallard/miku/internal/streamingproviders/applemusic"
 	"github.com/jaredallard/miku/internal/streamingproviders/spotify"
+	"go.rgst.io/jaredallard/slogext/v2"
 	"mvdan.cc/xurls/v2"
 )
 
@@ -39,60 +41,51 @@ import (
 // to a song on any provider.
 var ErrFailedToFindOriginal = errors.New("failed to find original song")
 
-// Config contains the configuration for handler.
-//
-// TODO: move somewhere else
-type Config struct {
-	// ChannelID is the channel where the bot should listen to messages
-	// from.
-	ChannelID string
-}
-
-// Handler contains the discord bot's configuration and the configured
+// Handler contains the bot's configuration and the configured
 // providers.
 type Handler struct {
-	c   *Config
-	log *log.Logger
+	c   *config.Config
+	pa  platform.Adapter
+	log slogext.Logger
 
 	sps []streamingproviders.Provider
 }
 
 // New creates a new handler with the default set of providers enabled.
-func New(conf *Config, logger *log.Logger) *Handler {
+// pa is used for platform specific behavior, and must match
+// conf.Platform.
+func New(ctx context.Context, conf *config.Config, pa platform.Adapter,
+	logger slogext.Logger) (*Handler, error) {
 	sps := make([]streamingproviders.Provider, 0)
 
-	enabledProviders := []func(context.Context, *log.Logger) (streamingproviders.Provider, error){
+	enabledProviders := []streamingproviders.NewProvider{
 		spotify.New,
 		applemusic.New,
 	}
 	for _, provider := range enabledProviders {
-		plog := logger.With()
-
-		sp, err := provider(context.Background(), plog)
+		sp, err := provider(ctx, logger, conf)
 		if err != nil {
-			logger.With("err", err).Fatal("failed to create provider")
+			return nil, fmt.Errorf("failed to create provider: %w", err)
 		}
 
-		// update the logger to include the provider name
-		(*plog) = *plog.With("provider.id", sp.Info().Identifier)
-
-		plog.Info("enabled provider")
+		logger.With("provider.id", sp.Info().Identifier).Info("enabled provider")
 		sps = append(sps, sp)
 	}
 
-	return NewWithProviders(conf, logger, sps)
+	return NewWithProviders(conf, pa, logger, sps), nil
 }
 
 // NewWithProviders creates a new handler with the provided providers.
-func NewWithProviders(conf *Config, logger *log.Logger, sps []streamingproviders.Provider) *Handler {
-	return &Handler{conf, logger, sps}
+func NewWithProviders(conf *config.Config, pa platform.Adapter,
+	logger slogext.Logger, sps []streamingproviders.Provider) *Handler {
+	return &Handler{conf, pa, logger, sps}
 }
 
 // EventHandler implements a [discordgo.EventHandler] for handling new
 // messages being sent.
 func (h *Handler) EventHandler(s *discordgo.Session, m *discordgo.MessageCreate) {
 	ctx := context.Background()
-	if m.ChannelID != h.c.ChannelID {
+	if m.ChannelID != h.c.Chat().ChannelID {
 		return // Ignore things not in our channel.
 	}
 
@@ -117,23 +110,23 @@ func (h *Handler) EventHandler(s *discordgo.Session, m *discordgo.MessageCreate)
 		// all, report it to the user.
 		if !errors.Is(err, ErrFailedToFindOriginal) {
 			if err := s.MessageReactionAdd(m.ChannelID, m.ID, "❌"); err != nil {
-				h.log.With("err", err).Error("failed to add reaction")
+				h.log.WithError(err).Error("failed to add reaction")
 			}
 			if _, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
 				Content:   fmt.Sprintf("```go\nFailed to process %q: %v\n```", urls[0], err),
-				Reference: m.Reference(),
+				Reference: replyReference(m),
 			}); err != nil {
-				h.log.With("err", err).Error("failed to notify user of failure reason")
+				h.log.WithError(err).Error("failed to notify user of failure reason")
 			}
 		}
 
-		h.log.With("err", err).Error("failed to handle url")
+		h.log.WithError(err).Error("failed to handle url")
 		return
 	}
 
 	// Send a message back to the user.
 	if err := h.sendMessage(s, m, urls, originalSong, alts); err != nil {
-		h.log.With("err", err).Error("failed to send message")
+		h.log.WithError(err).Error("failed to send message")
 		return
 	}
 }
@@ -171,29 +164,44 @@ func (h *Handler) NewURL(ctx context.Context, urlStr string) (*streamingprovider
 	return originalSong, alts, nil
 }
 
-// sendMessage sends a reply to the original message with information on
-// the current song as well as alternatives.
-func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, urls []string,
-	song *streamingproviders.Song, alts []*streamingproviders.Song) error {
+// replyReference returns a reference that replies to m.
+//
+// This is used instead of [discordgo.Message.Reference] because that
+// sets fail_if_not_exists, which Fluxer doesn't support. Discord
+// defaults it to true, so the behavior there is unchanged.
+func replyReference(m *discordgo.MessageCreate) *discordgo.MessageReference {
+	return &discordgo.MessageReference{
+		MessageID: m.ID,
+		ChannelID: m.ChannelID,
+		GuildID:   m.GuildID,
+	}
+}
+
+// buildSongMessage builds the reply for a song shared in m. urls are
+// the URLs found in m, which are stripped from any text sent along with
+// the song. pa adds a link to each provider the song was found on.
+func buildSongMessage(pa platform.Adapter, m *discordgo.MessageCreate,
+	urls []string, song *streamingproviders.Song,
+	alts []*streamingproviders.Song) *discordgo.MessageSend {
 	// Convert the duration into a human readable format.
 	duration := fmt.Sprintf("%d:%02d", song.Duration/60, song.Duration%60)
 
-	msg := &discordgo.MessageSend{
-		Embeds: []*discordgo.MessageEmbed{{
-			Type:        discordgo.EmbedTypeRich,
-			Title:       song.Title,
-			Description: strings.Join(song.Artists, ", "),
-			URL:         song.ProviderURL,
-			Thumbnail: &discordgo.MessageEmbedThumbnail{
-				URL:    song.AlbumArtURL,
-				Height: 50,
-				Width:  50,
-			},
-			Footer: &discordgo.MessageEmbedFooter{
-				Text: fmt.Sprintf("%s · Duration %s · Shared by @%s", song.Provider.Name, duration, m.Author.Username),
-			},
-		}},
+	embed := &discordgo.MessageEmbed{
+		Type:        discordgo.EmbedTypeRich,
+		Title:       song.Title,
+		Description: strings.Join(song.Artists, ", "),
+		URL:         song.ProviderURL,
+		Thumbnail: &discordgo.MessageEmbedThumbnail{
+			URL:    song.AlbumArtURL,
+			Height: 50,
+			Width:  50,
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: fmt.Sprintf("%s · Duration %s · Shared by @%s",
+				song.Provider.Name, duration, m.Author.Username),
+		},
 	}
+	msg := &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{embed}}
 
 	// Remove URLs from the original message and see if there's still
 	// anything left. If so, we should send it with the message.
@@ -210,23 +218,27 @@ func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, 
 
 	// Create a copy of alts with the original song. We want to show it at
 	// the end of the message.
-	songEmbeds := append([]*streamingproviders.Song{}, alts...)
-	songEmbeds = append(songEmbeds, song)
+	songs := append([]*streamingproviders.Song{}, alts...)
+	songs = append(songs, song)
 
-	var row []discordgo.MessageComponent
-	for i := range songEmbeds {
-		alt := songEmbeds[i]
-		row = append(row, discordgo.Button{
-			URL:   alt.ProviderURL,
-			Emoji: &alt.Provider.Emoji,
-			Style: discordgo.LinkButton,
+	links := make([]platform.Link, 0, len(songs))
+	for _, s := range songs {
+		links = append(links, platform.Link{
+			Name:  s.Provider.Name,
+			URL:   s.ProviderURL,
+			Emoji: s.Provider.Emoji,
 		})
 	}
+	pa.AddLinks(msg, links)
 
-	// We need to wrap the rows in an actionsrow component.
-	msg.Components = append(msg.Components, discordgo.ActionsRow{
-		Components: row,
-	})
+	return msg
+}
+
+// sendMessage sends a reply to the original message with information on
+// the current song as well as alternatives.
+func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, urls []string,
+	song *streamingproviders.Song, alts []*streamingproviders.Song) error {
+	msg := buildSongMessage(h.pa, m, urls, song, alts)
 
 	// encode to JSON so we can debug it easier
 	b, err := json.Marshal(msg)
@@ -234,12 +246,12 @@ func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, 
 		return fmt.Errorf("failed to marshal message: %w", err)
 	}
 
-	h.log.With("discord.message", string(b)).Debug("sending message")
+	h.log.With("message", string(b)).Debug("sending message")
 	if _, err := s.ChannelMessageSendComplex(m.ChannelID, msg); err != nil {
 		return fmt.Errorf("failed to send reply: %w", err)
 	}
 
-	h.log.With("discord.message", m.Reference().MessageID).Debug("deleting original message")
+	h.log.With("message.id", m.ID).Debug("deleting original message")
 	if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil {
 		return fmt.Errorf("failed to delete original message: %w", err)
 	}
@@ -259,7 +271,7 @@ func (h *Handler) findOriginalSongByURL(ctx context.Context, urlStr string) *str
 
 		u, err := url.Parse(urlStr)
 		if err != nil {
-			plog.With("err", err).Error("failed to parse url")
+			plog.WithError(err).Error("failed to parse url")
 			continue
 		}
 
@@ -277,7 +289,7 @@ func (h *Handler) findOriginalSongByURL(ctx context.Context, urlStr string) *str
 			return song
 		}
 
-		plog.With("err", err).Debug("provider failed to lookup song")
+		plog.WithError(err).Debug("provider failed to lookup song")
 	}
 
 	// Didn't find it after searching all enabled providers.
@@ -305,7 +317,7 @@ func (h *Handler) findAlts(ctx context.Context, urlStr string) (*streamingprovid
 		h.log.With("provider.id", sp.Info().Identifier).Debug("searching for alternative")
 		alt, err := sp.Search(ctx, song)
 		if err != nil {
-			h.log.With("err", err).Debug("failed to search for song")
+			h.log.WithError(err).Debug("failed to search for song")
 			continue
 		}
 
