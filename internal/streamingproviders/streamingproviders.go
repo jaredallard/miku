@@ -24,7 +24,6 @@ import (
 	"context"
 	"net/url"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/jaredallard/miku/internal/config"
 	"go.rgst.io/jaredallard/slogext/v2"
 )
@@ -77,9 +76,6 @@ type Info struct {
 	// Name is a user friendly name of the provider. It should not be used
 	// for unique identification.
 	Name string
-
-	// Emoji is the emoji used for this provider.
-	Emoji discordgo.ComponentEmoji
 
 	// URLHostname is the hostname of the provider's website. This is used
 	// to determine if the provider should be used when a link is posted.

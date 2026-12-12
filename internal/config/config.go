@@ -22,6 +22,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/jaredallard/miku/internal/platform"
@@ -38,6 +39,34 @@ type Chat struct {
 	// ChannelID is the channel where the bot should listen to messages
 	// from.
 	ChannelID string `env:"CHANNEL_ID"`
+
+	// Emojis maps a provider's identifier (e.g., spotify) to the emoji
+	// shown next to its links. Values are either a custom emoji ID or
+	// text used as-is (e.g., a unicode emoji). Set as
+	// "spotify=123,applemusic=456".
+	Emojis map[string]string `env:"EMOJIS" envKeyValSeparator:"="`
+}
+
+// defaultDiscordEmojis are the Discord emojis used for providers that
+// MIKU_DISCORD_EMOJIS doesn't set.
+var defaultDiscordEmojis = map[string]string{
+	"spotify":    "1170379904395771904",
+	"applemusic": "1170380264711667822",
+}
+
+// defaultFluxerEmojis are the Fluxer emojis used for providers that
+// MIKU_FLUXER_EMOJIS doesn't set.
+var defaultFluxerEmojis = map[string]string{
+	"spotify":    "1580437654405644334",
+	"applemusic": "1580437654405644333",
+}
+
+// withDefaults returns emojis overlaid on defaults, so setting one
+// provider's emoji keeps the others' defaults.
+func withDefaults(defaults, emojis map[string]string) map[string]string {
+	merged := maps.Clone(defaults)
+	maps.Copy(merged, emojis)
+	return merged
 }
 
 // Fluxer contains the configuration for Fluxer.
@@ -125,6 +154,9 @@ func New(environ []string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
+
+	c.Discord.Emojis = withDefaults(defaultDiscordEmojis, c.Discord.Emojis)
+	c.Fluxer.Emojis = withDefaults(defaultFluxerEmojis, c.Fluxer.Emojis)
 
 	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)

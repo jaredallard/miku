@@ -25,7 +25,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	goapplemusic "github.com/minchao/go-apple-music"
@@ -51,11 +50,8 @@ func New(_ context.Context, _ slogext.Logger,
 // Info returns information about this provider.
 func (p *Provider) Info() streamingproviders.Info {
 	return streamingproviders.Info{
-		Identifier: "applemusic",
-		Name:       "Apple Music",
-		Emoji: discordgo.ComponentEmoji{
-			ID: "1170380264711667822",
-		},
+		Identifier:  "applemusic",
+		Name:        "Apple Music",
 		URLHostname: "music.apple.com",
 	}
 }

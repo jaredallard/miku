@@ -46,22 +46,6 @@ func (*DiscordAdapter) UpdateStatus(s *discordgo.Session, text string) error {
 	return s.UpdateCustomStatus(text)
 }
 
-// AddLinks implements [Adapter] by adding a row of link buttons.
-func (*DiscordAdapter) AddLinks(msg *discordgo.MessageSend, links []Link) {
-	row := make([]discordgo.MessageComponent, 0, len(links))
-	for _, l := range links {
-		row = append(row, discordgo.Button{
-			URL:   l.URL,
-			Emoji: &l.Emoji,
-			Style: discordgo.LinkButton,
-		})
-	}
-
-	msg.Components = append(msg.Components, discordgo.ActionsRow{
-		Components: row,
-	})
-}
-
 // NewDiscord returns an [Adapter] for Discord.
 func NewDiscord() *DiscordAdapter {
 	return &DiscordAdapter{}

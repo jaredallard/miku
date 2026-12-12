@@ -60,7 +60,7 @@ func run(ctx context.Context, conf *config.Config,
 		return fmt.Errorf("failed to create bot: %w", err)
 	}
 
-	h, err := handler.New(ctx, conf, pa, logger)
+	h, err := handler.New(ctx, conf, logger)
 	if err != nil {
 		return fmt.Errorf("failed to create handler: %w", err)
 	}

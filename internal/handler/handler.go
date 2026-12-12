@@ -29,7 +29,6 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/jaredallard/miku/internal/config"
-	"github.com/jaredallard/miku/internal/platform"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	"github.com/jaredallard/miku/internal/streamingproviders/applemusic"
 	"github.com/jaredallard/miku/internal/streamingproviders/spotify"
@@ -45,16 +44,13 @@ var ErrFailedToFindOriginal = errors.New("failed to find original song")
 // providers.
 type Handler struct {
 	c   *config.Config
-	pa  platform.Adapter
 	log slogext.Logger
 
 	sps []streamingproviders.Provider
 }
 
 // New creates a new handler with the default set of providers enabled.
-// pa is used for platform specific behavior, and must match
-// conf.Platform.
-func New(ctx context.Context, conf *config.Config, pa platform.Adapter,
+func New(ctx context.Context, conf *config.Config,
 	logger slogext.Logger) (*Handler, error) {
 	sps := make([]streamingproviders.Provider, 0)
 
@@ -72,13 +68,13 @@ func New(ctx context.Context, conf *config.Config, pa platform.Adapter,
 		sps = append(sps, sp)
 	}
 
-	return NewWithProviders(conf, pa, logger, sps), nil
+	return NewWithProviders(conf, logger, sps), nil
 }
 
 // NewWithProviders creates a new handler with the provided providers.
-func NewWithProviders(conf *config.Config, pa platform.Adapter,
-	logger slogext.Logger, sps []streamingproviders.Provider) *Handler {
-	return &Handler{conf, pa, logger, sps}
+func NewWithProviders(conf *config.Config, logger slogext.Logger,
+	sps []streamingproviders.Provider) *Handler {
+	return &Handler{conf, logger, sps}
 }
 
 // EventHandler implements a [discordgo.EventHandler] for handling new
@@ -177,10 +173,25 @@ func replyReference(m *discordgo.MessageCreate) *discordgo.MessageReference {
 	}
 }
 
+// emojiMarkup returns the markup for a provider's emoji. value is
+// either a custom emoji ID, which is rendered with the provider's
+// identifier as its name, or text that is returned as-is.
+func emojiMarkup(identifier, value string) string {
+	if value != "" && strings.Trim(value, "0123456789") == "" {
+		return fmt.Sprintf("<:%s:%s>", identifier, value)
+	}
+
+	return value
+}
+
 // buildSongMessage builds the reply for a song shared in m. urls are
 // the URLs found in m, which are stripped from any text sent along with
-// the song. pa adds a link to each provider the song was found on.
-func buildSongMessage(pa platform.Adapter, m *discordgo.MessageCreate,
+// the song. Links to each provider the song was found on are listed in
+// a single embed field, next to the provider's emoji from emojis
+// (keyed by provider identifier), rather than as buttons. This keeps
+// the reply the same on every platform, as Fluxer doesn't support
+// buttons.
+func buildSongMessage(emojis map[string]string, m *discordgo.MessageCreate,
 	urls []string, song *streamingproviders.Song,
 	alts []*streamingproviders.Song) *discordgo.MessageSend {
 	// Convert the duration into a human readable format.
@@ -221,15 +232,19 @@ func buildSongMessage(pa platform.Adapter, m *discordgo.MessageCreate,
 	songs := append([]*streamingproviders.Song{}, alts...)
 	songs = append(songs, song)
 
-	links := make([]platform.Link, 0, len(songs))
+	links := make([]string, 0, len(songs))
 	for _, s := range songs {
-		links = append(links, platform.Link{
-			Name:  s.Provider.Name,
-			URL:   s.ProviderURL,
-			Emoji: s.Provider.Emoji,
-		})
+		link := fmt.Sprintf("[%s](%s)", s.Provider.Name, s.ProviderURL)
+		if emoji := emojiMarkup(s.Provider.Identifier,
+			emojis[s.Provider.Identifier]); emoji != "" {
+			link = emoji + " " + link
+		}
+		links = append(links, link)
 	}
-	pa.AddLinks(msg, links)
+	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+		Name:  "Listen on",
+		Value: strings.Join(links, " · "),
+	})
 
 	return msg
 }
@@ -238,7 +253,7 @@ func buildSongMessage(pa platform.Adapter, m *discordgo.MessageCreate,
 // the current song as well as alternatives.
 func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, urls []string,
 	song *streamingproviders.Song, alts []*streamingproviders.Song) error {
-	msg := buildSongMessage(h.pa, m, urls, song, alts)
+	msg := buildSongMessage(h.c.Chat().Emojis, m, urls, song, alts)
 
 	// encode to JSON so we can debug it easier
 	b, err := json.Marshal(msg)

@@ -60,18 +60,6 @@ func (p *Platform) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Link is a link to a song on a streaming provider.
-type Link struct {
-	// Name is the user friendly name of the provider.
-	Name string
-
-	// URL is the URL of the song on the provider.
-	URL string
-
-	// Emoji is the provider's Discord emoji.
-	Emoji discordgo.ComponentEmoji
-}
-
 // Adapter implements the behavior that differs between platforms.
 type Adapter interface {
 	// NewSession creates a discordgo session that authenticates with the
@@ -80,7 +68,4 @@ type Adapter interface {
 
 	// UpdateStatus sets the custom status of the bot. s must be open.
 	UpdateStatus(s *discordgo.Session, text string) error
-
-	// AddLinks adds links to msg, which must contain at least one embed.
-	AddLinks(msg *discordgo.MessageSend, links []Link)
 }

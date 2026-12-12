@@ -24,7 +24,6 @@ import (
 	"net/url"
 	"path"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	gospotify "github.com/zmb3/spotify/v2"
@@ -57,11 +56,8 @@ func New(ctx context.Context, _ slogext.Logger,
 // Info returns information about this provider.
 func (p *Provider) Info() streamingproviders.Info {
 	return streamingproviders.Info{
-		Identifier: "spotify",
-		Name:       "Spotify",
-		Emoji: discordgo.ComponentEmoji{
-			ID: "1170379904395771904",
-		},
+		Identifier:  "spotify",
+		Name:        "Spotify",
 		URLHostname: "open.spotify.com",
 	}
 }

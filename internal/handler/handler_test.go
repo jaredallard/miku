@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
-	"github.com/jaredallard/miku/internal/platform"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	"gotest.tools/v3/assert"
 )
@@ -34,7 +33,6 @@ func testSongs() (song *streamingproviders.Song,
 		Provider: streamingproviders.Info{
 			Identifier: "spotify",
 			Name:       "Spotify",
-			Emoji:      discordgo.ComponentEmoji{ID: "1"},
 		},
 		ProviderURL: "https://open.spotify.com/track/abc",
 		Title:       "World is Mine",
@@ -45,7 +43,6 @@ func testSongs() (song *streamingproviders.Song,
 		Provider: streamingproviders.Info{
 			Identifier: "applemusic",
 			Name:       "Apple Music",
-			Emoji:      discordgo.ComponentEmoji{ID: "2"},
 		},
 		ProviderURL: "https://music.apple.com/us/album/x?i=1",
 	}
@@ -63,49 +60,58 @@ func testMessage(url string) *discordgo.MessageCreate {
 	}}
 }
 
-// fakeAdapter is a [platform.Adapter] that records the links it was
-// asked to add.
-type fakeAdapter struct {
-	platform.Adapter
-
-	links []platform.Link
-}
-
-// AddLinks implements [platform.Adapter].
-func (f *fakeAdapter) AddLinks(_ *discordgo.MessageSend,
-	links []platform.Link) {
-	f.links = links
-}
-
 // TestBuildSongMessage verifies that replies describe the song, carry
-// the sharer's text without the URL, and link to every provider with
-// alternatives first.
+// the sharer's text without the URL, and list every provider on one
+// line with alternatives first, without any buttons.
 func TestBuildSongMessage(t *testing.T) {
 	song, alts := testSongs()
 	m := testMessage(song.ProviderURL)
-	pa := &fakeAdapter{}
+	emojis := map[string]string{"spotify": "1", "applemusic": "2"}
 
-	msg := buildSongMessage(pa, m, []string{song.ProviderURL}, song, alts)
+	msg := buildSongMessage(emojis, m, []string{song.ProviderURL}, song, alts)
 
 	assert.Equal(t, msg.Content, " > <@30>: listen to this")
+	assert.Equal(t, len(msg.Components), 0)
 	assert.Equal(t, len(msg.Embeds), 1)
 	assert.Equal(t, msg.Embeds[0].Title, "World is Mine")
 	assert.Equal(t, msg.Embeds[0].Description, "ryo, Hatsune Miku")
 	assert.Equal(t, msg.Embeds[0].Footer.Text,
 		"Spotify · Duration 4:14 · Shared by @miku")
+	assert.DeepEqual(t, msg.Embeds[0].Fields, []*discordgo.MessageEmbedField{{
+		Name: "Listen on",
+		Value: "<:applemusic:2> [Apple Music](https://music.apple.com/us/album/x?i=1)" +
+			" · <:spotify:1> [Spotify](https://open.spotify.com/track/abc)",
+	}})
+}
 
-	assert.DeepEqual(t, pa.links, []platform.Link{
+// TestBuildSongMessageEmojis verifies that providers without an emoji
+// get a bare link, and that non-ID emojis are used as-is.
+func TestBuildSongMessageEmojis(t *testing.T) {
+	tests := []struct {
+		name   string
+		emojis map[string]string
+		want   string
+	}{
 		{
-			Name:  "Apple Music",
-			URL:   "https://music.apple.com/us/album/x?i=1",
-			Emoji: discordgo.ComponentEmoji{ID: "2"},
+			name: "no emojis",
+			want: "[Apple Music](https://music.apple.com/us/album/x?i=1)" +
+				" · [Spotify](https://open.spotify.com/track/abc)",
 		},
 		{
-			Name:  "Spotify",
-			URL:   "https://open.spotify.com/track/abc",
-			Emoji: discordgo.ComponentEmoji{ID: "1"},
+			name:   "literal emoji",
+			emojis: map[string]string{"spotify": "🟢", "applemusic": "<:am:3>"},
+			want: "<:am:3> [Apple Music](https://music.apple.com/us/album/x?i=1)" +
+				" · 🟢 [Spotify](https://open.spotify.com/track/abc)",
 		},
-	})
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			song, alts := testSongs()
+			msg := buildSongMessage(tc.emojis, testMessage(song.ProviderURL),
+				[]string{song.ProviderURL}, song, alts)
+			assert.Equal(t, msg.Embeds[0].Fields[0].Value, tc.want)
+		})
+	}
 }
 
 // TestReplyReference verifies that replies reference the original

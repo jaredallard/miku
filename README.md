@@ -69,8 +69,17 @@ MIKU_FLUXER_CHANNEL_ID="<Fluxer Channel ID>"
 MIKU_FLUXER_INSTANCE_URL="https://api.fluxer.app"
 ```
 
-Fluxer doesn't support message buttons yet, so links to each provider
-are shown as embed fields instead.
+### Provider Emojis
+
+Replies have a link to each streaming service with an emoji. The
+defaults are for my Discord/Fluxer server. To change them:
+
+```bash
+# Provider identifier=custom emoji ID. Any other value (e.g., 🟢 or
+# <:name:id>) is used as-is.
+MIKU_DISCORD_EMOJIS="spotify=1170379904395771904,applemusic=1170380264711667822"
+MIKU_FLUXER_EMOJIS="spotify=1580437654405644334,applemusic=1580437654405644333"
+```
 
 ## Enabling Providers
 

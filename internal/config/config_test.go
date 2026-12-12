@@ -37,13 +37,20 @@ func TestNewDiscord(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.DeepEqual(t, *c, Config{
-		Platform:   platform.Discord,
-		Discord:    Chat{Token: "dtoken", ChannelID: "123"},
-		Fluxer:     Fluxer{InstanceURL: "https://api.fluxer.app"},
+		Platform: platform.Discord,
+		Discord: Chat{
+			Token:     "dtoken",
+			ChannelID: "123",
+			Emojis:    defaultDiscordEmojis,
+		},
+		Fluxer: Fluxer{
+			Chat:        Chat{Emojis: defaultFluxerEmojis},
+			InstanceURL: "https://api.fluxer.app",
+		},
 		Spotify:    Spotify{ClientID: "sid", ClientSecret: "ssecret"},
 		AppleMusic: AppleMusic{APIToken: "atoken"},
 	})
-	assert.Equal(t, c.Chat(), c.Discord)
+	assert.DeepEqual(t, c.Chat(), c.Discord)
 }
 
 // TestNewFluxer verifies that selecting Fluxer reads the MIKU_FLUXER_
@@ -54,12 +61,36 @@ func TestNewFluxer(t *testing.T) {
 		"MIKU_FLUXER_TOKEN=ftoken",
 		"MIKU_FLUXER_CHANNEL_ID=456",
 		"MIKU_FLUXER_INSTANCE_URL=https://fluxer.example",
+		"MIKU_FLUXER_EMOJIS=spotify=9",
 	})
 	assert.NilError(t, err)
 
 	assert.Equal(t, c.Platform, platform.Fluxer)
 	assert.Equal(t, c.Fluxer.InstanceURL, "https://fluxer.example")
-	assert.Equal(t, c.Chat(), Chat{Token: "ftoken", ChannelID: "456"})
+	assert.DeepEqual(t, c.Chat(), Chat{
+		Token:     "ftoken",
+		ChannelID: "456",
+		Emojis: map[string]string{
+			"spotify":    "9",
+			"applemusic": defaultFluxerEmojis["applemusic"],
+		},
+	})
+}
+
+// TestNewDiscordEmojis verifies that configured Discord emojis override
+// only the defaults they name, and that values may contain colons.
+func TestNewDiscordEmojis(t *testing.T) {
+	c, err := New([]string{
+		"MIKU_DISCORD_TOKEN=dtoken",
+		"MIKU_DISCORD_CHANNEL_ID=123",
+		"MIKU_DISCORD_EMOJIS=spotify=<:sp:9>",
+	})
+	assert.NilError(t, err)
+
+	assert.DeepEqual(t, c.Discord.Emojis, map[string]string{
+		"spotify":    "<:sp:9>",
+		"applemusic": defaultDiscordEmojis["applemusic"],
+	})
 }
 
 // TestNewErrors verifies that configs which can't run the bot are

@@ -181,19 +181,6 @@ func (*FluxerAdapter) UpdateStatus(s *discordgo.Session, text string) error {
 	return s.GatewayWriteStruct(newFluxerPresenceUpdate(text))
 }
 
-// AddLinks implements [Adapter]. Fluxer doesn't support message
-// components, so each link is added as a field on the first embed.
-func (*FluxerAdapter) AddLinks(msg *discordgo.MessageSend, links []Link) {
-	embed := msg.Embeds[0]
-	for _, l := range links {
-		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-			Name:   l.Name,
-			Value:  fmt.Sprintf("[Open in %s](%s)", l.Name, l.URL),
-			Inline: true,
-		})
-	}
-}
-
 // NewFluxer returns an [Adapter] for the Fluxer instance at instanceURL
 // (e.g., https://api.fluxer.app), using the instance's discovery
 // document to find its API and media endpoints.
