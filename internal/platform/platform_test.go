@@ -152,6 +152,28 @@ func TestDiscordNewSession(t *testing.T) {
 		discordgo.MakeIntent(discordgo.IntentsGuildMessages))
 }
 
+// TestIdentifyProperties ensures that sessions send identify properties
+// without discordgo's original "$" prefixes, which Fluxer rejects with
+// close code 4002. This relies on the patched discordgo in
+// third_party/discordgo.
+func TestIdentifyProperties(t *testing.T) {
+	s, err := (&FluxerAdapter{}).NewSession("abc")
+	assert.NilError(t, err)
+
+	b, err := json.Marshal(s.Identify)
+	assert.NilError(t, err)
+
+	var got struct {
+		Properties map[string]any `json:"properties"`
+	}
+	assert.NilError(t, json.Unmarshal(b, &got))
+	assert.DeepEqual(t, got.Properties, map[string]any{
+		"os":      s.Identify.Properties.OS,
+		"browser": s.Identify.Properties.Browser,
+		"device":  "",
+	})
+}
+
 // testLinks returns links to a song on two providers.
 func testLinks() []Link {
 	return []Link{
