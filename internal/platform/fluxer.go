@@ -26,27 +26,25 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/rest"
 )
 
 // fluxerAPIVersion is the version of the Fluxer API that miku speaks,
 // for both REST and the gateway.
-const fluxerAPIVersion = "1"
+const fluxerAPIVersion = 1
 
 // maxDiscoveryBody is the largest instance discovery document that
 // NewFluxer will read.
 const maxDiscoveryBody = 1 << 20 // 1 MiB.
 
-// fluxerPresenceUpdate is Fluxer's Presence Update (op 3) gateway
-// command. Unlike Discord, Fluxer sets custom statuses with
+// fluxerPresenceUpdate is the data of Fluxer's Presence Update (op 3)
+// gateway command. Unlike Discord, Fluxer sets custom statuses with
 // custom_status rather than an activity.
 type fluxerPresenceUpdate struct {
-	Op   int                      `json:"op"`
-	Data fluxerPresenceUpdateData `json:"d"`
-}
-
-// fluxerPresenceUpdateData is the data of a fluxerPresenceUpdate.
-type fluxerPresenceUpdateData struct {
 	Status       string             `json:"status"`
 	CustomStatus fluxerCustomStatus `json:"custom_status"`
 }
@@ -56,15 +54,12 @@ type fluxerCustomStatus struct {
 	Text string `json:"text"`
 }
 
-// newFluxerPresenceUpdate returns a command that marks the bot online
+// newFluxerPresenceUpdate returns a presence that marks the bot online
 // with text as its custom status.
 func newFluxerPresenceUpdate(text string) fluxerPresenceUpdate {
 	return fluxerPresenceUpdate{
-		Op: 3,
-		Data: fluxerPresenceUpdateData{
-			Status:       "online",
-			CustomStatus: fluxerCustomStatus{Text: text},
-		},
+		Status:       "online",
+		CustomStatus: fluxerCustomStatus{Text: text},
 	}
 }
 
@@ -74,9 +69,6 @@ type fluxerDiscovery struct {
 	Endpoints struct {
 		// APIPublic is the REST API base for bots, without a version.
 		APIPublic string `json:"api_public"`
-
-		// Media is the base URL for user content (avatars, etc.).
-		Media string `json:"media"`
 	} `json:"endpoints"`
 }
 
@@ -114,80 +106,86 @@ func discoverFluxer(ctx context.Context, hc *http.Client,
 	return &d, nil
 }
 
-// setEndpoints points every string endpoint in discordgo at the
-// provided API and CDN bases. Both must end with a "/".
+// fluxerRest is a [rest.Rest] for Fluxer.
 //
-// This mirrors the string variables in discordgo's endpoints.go. The
-// function variables there are closures over these, so they don't need
-// to be changed. When upgrading discordgo, check that file for new
-// string variables.
-func setEndpoints(api, cdn string) {
-	discordgo.EndpointAPI = api
-	discordgo.EndpointGuilds = api + "guilds/"
-	discordgo.EndpointChannels = api + "channels/"
-	discordgo.EndpointUsers = api + "users/"
-	discordgo.EndpointGateway = api + "gateway"
-	discordgo.EndpointGatewayBot = discordgo.EndpointGateway + "/bot"
-	discordgo.EndpointWebhooks = api + "webhooks/"
-	discordgo.EndpointStickers = api + "stickers/"
-	discordgo.EndpointStageInstances = api + "stage-instances"
-	discordgo.EndpointSKUs = api + "skus"
-	discordgo.EndpointVoice = api + "/voice/"
-	discordgo.EndpointVoiceRegions = discordgo.EndpointVoice + "regions"
-	discordgo.EndpointNitroStickersPacks = api + "/sticker-packs"
-	discordgo.EndpointGuildCreate = api + "guilds"
-	discordgo.EndpointApplications = api + "applications"
-	discordgo.EndpointOAuth2 = api + "oauth2/"
-	discordgo.EndpointOAuth2Applications = discordgo.EndpointOAuth2 +
-		"applications"
-	discordgo.EndpointOauth2 = discordgo.EndpointOAuth2
-	discordgo.EndpointOauth2Applications = discordgo.EndpointOAuth2Applications
+// disgo finds the gateway with Discord's unauthenticated GET /gateway,
+// which Fluxer doesn't serve. GET /gateway/bot returns the same "url"
+// field, so GetGateway uses it instead.
+type fluxerRest struct {
+	rest.Rest
+}
 
-	discordgo.EndpointCDN = cdn
-	discordgo.EndpointCDNAttachments = cdn + "attachments/"
-	discordgo.EndpointCDNAvatars = cdn + "avatars/"
-	discordgo.EndpointCDNIcons = cdn + "icons/"
-	discordgo.EndpointCDNSplashes = cdn + "splashes/"
-	discordgo.EndpointCDNChannelIcons = cdn + "channel-icons/"
-	discordgo.EndpointCDNBanners = cdn + "banners/"
-	discordgo.EndpointCDNGuilds = cdn + "guilds/"
-	discordgo.EndpointCDNRoleIcons = cdn + "role-icons/"
+// GetGateway implements [rest.Gateway] with GET /gateway/bot.
+func (r fluxerRest) GetGateway(opts ...rest.RequestOpt) (*discord.Gateway,
+	error) {
+	gb, err := r.GetGatewayBot(opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &discord.Gateway{URL: gb.URL}, nil
 }
 
 // _ ensures that FluxerAdapter implements Adapter.
 var _ Adapter = &FluxerAdapter{}
 
-// FluxerAdapter is an [Adapter] for Fluxer. Create it with NewFluxer,
-// which points discordgo at the Fluxer instance.
-type FluxerAdapter struct{}
+// FluxerAdapter is an [Adapter] for a Fluxer instance. Create it with
+// NewFluxer.
+type FluxerAdapter struct {
+	// apiURL is the versioned REST API base, without a trailing "/".
+	apiURL string
 
-// NewSession implements [Adapter]. Fluxer's REST API takes
-// "Bot <token>" like Discord, but its gateway wants the raw token in
-// Identify. Fluxer has no intents.
-func (*FluxerAdapter) NewSession(token string) (*discordgo.Session, error) {
-	s, err := discordgo.New("Bot " + token)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create session: %w", err)
-	}
-
-	s.Identify.Token = token
-	return s, nil
+	// hc is used for REST requests.
+	hc *http.Client
 }
 
-// UpdateStatus implements [Adapter]. discordgo can only send Discord's
-// activity based presence, so Fluxer's is written to the gateway
-// directly.
-func (*FluxerAdapter) UpdateStatus(s *discordgo.Session, text string) error {
-	return s.GatewayWriteStruct(newFluxerPresenceUpdate(text))
+// NewClient implements [Adapter]. Fluxer has no intents. Its gateway
+// only compresses with zstd when also sent stream=1, which disgo
+// doesn't send, so compression is disabled. disgo already sends the
+// token as Fluxer expects: "Bot <token>" for REST and the raw token in
+// Identify.
+func (f *FluxerAdapter) NewClient(token string,
+	opts ...bot.ConfigOpt) (*bot.Client, error) {
+	r := fluxerRest{rest.New(rest.NewClient(token,
+		rest.WithURL(f.apiURL),
+		rest.WithHTTPClient(f.hc),
+	))}
+
+	c, err := disgo.New(token, append([]bot.ConfigOpt{
+		bot.WithRest(r),
+		bot.WithGatewayConfigOpts(
+			gateway.WithVersion(fluxerAPIVersion),
+			gateway.WithCompression(gateway.CompressionNone),
+		),
+	}, opts...)...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create client: %w", err)
+	}
+
+	return c, nil
+}
+
+// UpdateStatus implements [Adapter]. disgo can only send Discord's
+// activity based presence, so Fluxer's is sent as raw data.
+func (*FluxerAdapter) UpdateStatus(ctx context.Context, c *bot.Client,
+	text string) error {
+	if !c.HasGateway() {
+		return discord.ErrNoGateway
+	}
+
+	b, err := json.Marshal(newFluxerPresenceUpdate(text))
+	if err != nil {
+		return fmt.Errorf("failed to marshal presence: %w", err)
+	}
+
+	return c.Gateway.Send(ctx, gateway.OpcodePresenceUpdate,
+		gateway.MessageDataUnknown(b))
 }
 
 // NewFluxer returns an [Adapter] for the Fluxer instance at instanceURL
 // (e.g., https://api.fluxer.app), using the instance's discovery
-// document to find its API and media endpoints.
-//
-// This changes discordgo's package-level state, so it affects every
-// discordgo session in the process. It must be called once, before
-// creating a session, and the process can't talk to Discord afterwards.
+// document to find its API endpoint. hc is used for discovery and REST
+// requests.
 func NewFluxer(ctx context.Context, hc *http.Client,
 	instanceURL string) (*FluxerAdapter, error) {
 	d, err := discoverFluxer(ctx, hc, instanceURL)
@@ -195,27 +193,9 @@ func NewFluxer(ctx context.Context, hc *http.Client,
 		return nil, err
 	}
 
-	api := strings.TrimSuffix(d.Endpoints.APIPublic, "/") +
-		"/v" + fluxerAPIVersion + "/"
-
-	// Fall back to the API base if the instance doesn't advertise a
-	// media endpoint. miku doesn't use the CDN, so this only keeps
-	// discordgo from building Discord URLs.
-	cdn := strings.TrimSuffix(d.Endpoints.Media, "/") + "/"
-	if d.Endpoints.Media == "" {
-		cdn = api
-	}
-
-	// The gateway URL is built from APIVersion when connecting.
-	discordgo.APIVersion = fluxerAPIVersion
-	discordgo.EndpointDiscord = strings.TrimSuffix(d.Endpoints.APIPublic, "/") +
-		"/"
-	setEndpoints(api, cdn)
-
-	// discordgo's Open finds the gateway with Discord's unauthenticated
-	// GET /gateway, which Fluxer doesn't serve. GET /gateway/bot returns
-	// the same "url" field, so use it instead.
-	discordgo.EndpointGateway = discordgo.EndpointGatewayBot
-
-	return &FluxerAdapter{}, nil
+	return &FluxerAdapter{
+		apiURL: fmt.Sprintf("%s/v%d", strings.TrimSuffix(d.Endpoints.APIPublic, "/"),
+			fluxerAPIVersion),
+		hc: hc,
+	}, nil
 }

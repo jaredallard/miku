@@ -21,27 +21,134 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/gorilla/websocket"
 	"gotest.tools/v3/assert"
 )
 
-// restoreEndpoints resets discordgo's package-level endpoints to their
-// current values when t finishes, so tests that change them stay
-// hermetic.
-func restoreEndpoints(t *testing.T) {
+// fluxerTestToken is a bot token in Fluxer's "<application id>.<secret>"
+// form.
+const fluxerTestToken = "1580437654405644334.secret"
+
+// gatewayPayload is a gateway message.
+type gatewayPayload struct {
+	Op   int             `json:"op"`
+	Data json.RawMessage `json:"d,omitempty"`
+	Type string          `json:"t,omitempty"`
+	Seq  int             `json:"s,omitempty"`
+}
+
+// fakeFluxerGateway is a Fluxer instance that serves GET /gateway/bot
+// and a gateway that records what clients send.
+type fakeFluxerGateway struct {
+	srv *httptest.Server
+
+	// query receives the query of each gateway connection.
+	query chan url.Values
+
+	// identify receives the data of each Identify (op 2).
+	identify chan json.RawMessage
+
+	// presence receives the data of each Presence Update (op 3).
+	presence chan json.RawMessage
+}
+
+// newFakeFluxerGateway starts a fakeFluxerGateway that is closed when t
+// finishes.
+func newFakeFluxerGateway(t *testing.T) *fakeFluxerGateway {
 	t.Helper()
 
-	version := discordgo.APIVersion
-	discordURL := discordgo.EndpointDiscord
-	api := discordgo.EndpointAPI
-	cdn := discordgo.EndpointCDN
-	t.Cleanup(func() {
-		discordgo.APIVersion = version
-		discordgo.EndpointDiscord = discordURL
-		setEndpoints(api, cdn)
+	f := &fakeFluxerGateway{
+		query:    make(chan url.Values, 1),
+		identify: make(chan json.RawMessage, 1),
+		presence: make(chan json.RawMessage, 1),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/gateway/bot", func(w http.ResponseWriter,
+		_ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		//nolint:errcheck // Why: Test server.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"url":    "ws" + strings.TrimPrefix(f.srv.URL, "http") + "/gateway",
+			"shards": 1,
+		})
 	})
+	mux.HandleFunc("/gateway", f.serveGateway)
+
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+
+	return f
+}
+
+// serveGateway says hello, waits for an Identify, sends READY, and then
+// records Presence Updates until the client disconnects.
+func (f *fakeFluxerGateway) serveGateway(w http.ResponseWriter,
+	r *http.Request) {
+	f.query <- r.URL.Query()
+
+	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close() //nolint:errcheck // Why: Best effort.
+
+	if err := conn.WriteJSON(gatewayPayload{
+		Op:   10,
+		Data: json.RawMessage(`{"heartbeat_interval":45000}`),
+	}); err != nil {
+		return
+	}
+
+	for {
+		var p gatewayPayload
+		if err := conn.ReadJSON(&p); err != nil {
+			return
+		}
+
+		switch p.Op {
+		case 2:
+			f.identify <- p.Data
+			if err := conn.WriteJSON(gatewayPayload{
+				Op:   0,
+				Type: "READY",
+				Seq:  1,
+				Data: json.RawMessage(`{
+					"v":1,
+					"user":{"id":"1","username":"miku","bot":true},
+					"guilds":[],
+					"session_id":"session",
+					"application":{"id":"1580437654405644334","flags":0}
+				}`),
+			}); err != nil {
+				return
+			}
+		case 3:
+			f.presence <- p.Data
+		}
+	}
+}
+
+// receive returns the next value from ch, failing t if none is sent
+// in time.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the client")
+		panic("unreachable")
+	}
 }
 
 // fakeFluxer starts a server that serves body as its Fluxer discovery
@@ -95,88 +202,98 @@ func TestUnmarshalTextUnknown(t *testing.T) {
 	assert.ErrorContains(t, err, `unknown platform "matrix"`)
 }
 
-// TestNewFluxer verifies that discordgo's REST, gateway and CDN
-// endpoints, and the gateway API version, point at the discovered
-// Fluxer instance.
+// TestNewFluxer verifies that the REST API base is built from the
+// discovered Fluxer instance and API version.
 func TestNewFluxer(t *testing.T) {
-	restoreEndpoints(t)
 	srv := fakeFluxer(t, `{"endpoints":{
-		"api_public":"https://fluxer.example/api",
+		"api_public":"https://fluxer.example/api/",
 		"media":"https://media.fluxer.example"
 	}}`)
 
-	_, err := NewFluxer(t.Context(), srv.Client(), srv.URL+"/")
+	f, err := NewFluxer(t.Context(), srv.Client(), srv.URL+"/")
 	assert.NilError(t, err)
-
-	assert.Equal(t, discordgo.APIVersion, "1")
-	assert.Equal(t, discordgo.EndpointAPI, "https://fluxer.example/api/v1/")
-	assert.Equal(t, discordgo.EndpointGatewayBot,
-		"https://fluxer.example/api/v1/gateway/bot")
-	// Fluxer doesn't serve GET /gateway, which Open uses.
-	assert.Equal(t, discordgo.EndpointGateway, discordgo.EndpointGatewayBot)
-	assert.Equal(t, discordgo.EndpointChannelMessages("1"),
-		"https://fluxer.example/api/v1/channels/1/messages")
-	assert.Equal(t, discordgo.EndpointMessageReaction("1", "2", "x", "@me"),
-		"https://fluxer.example/api/v1/channels/1/messages/2/reactions/x/@me")
-	assert.Equal(t, discordgo.EndpointCDN, "https://media.fluxer.example/")
+	assert.Equal(t, f.apiURL, "https://fluxer.example/api/v1")
 }
 
-// TestNewFluxerMissingAPI ensures that an instance without a
-// public API endpoint is rejected rather than leaving discordgo
-// pointed at an empty base URL.
+// TestNewFluxerMissingAPI ensures that an instance without a public API
+// endpoint is rejected rather than using an empty base URL.
 func TestNewFluxerMissingAPI(t *testing.T) {
-	restoreEndpoints(t)
 	srv := fakeFluxer(t, `{"endpoints":{}}`)
 
 	_, err := NewFluxer(t.Context(), srv.Client(), srv.URL)
 	assert.ErrorContains(t, err, "endpoints.api_public")
-	assert.Equal(t, discordgo.EndpointDiscord, "https://discord.com/")
 }
 
-// TestFluxerNewSession verifies that Fluxer sessions identify with the
-// raw token while still using the "Bot" prefix for REST requests.
-func TestFluxerNewSession(t *testing.T) {
-	s, err := (&FluxerAdapter{}).NewSession("abc")
+// TestFluxerRestGetGateway verifies that the gateway is found with the
+// authenticated GET /gateway/bot, as Fluxer doesn't serve GET /gateway,
+// and that REST requests use the "Bot" prefix.
+func TestFluxerRestGetGateway(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/gateway/bot" {
+				http.NotFound(w, r)
+				return
+			}
+
+			if r.Header.Get("Authorization") != "Bot abc" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			//nolint:errcheck // Why: Test server.
+			_, _ = w.Write([]byte(`{"url":"wss://gateway.fluxer.example"}`))
+		}))
+	t.Cleanup(srv.Close)
+
+	r := fluxerRest{rest.New(rest.NewClient("abc",
+		rest.WithURL(srv.URL+"/api/v1"),
+		rest.WithHTTPClient(srv.Client()),
+	))}
+
+	g, err := r.GetGateway()
 	assert.NilError(t, err)
-	assert.Equal(t, s.Identify.Token, "abc")
-	assert.Equal(t, s.Token, "Bot abc")
+	assert.Equal(t, g.URL, "wss://gateway.fluxer.example")
 }
 
-// TestDiscordNewSession verifies that Discord sessions use the "Bot"
-// prefix everywhere and only request the guild messages intent.
-func TestDiscordNewSession(t *testing.T) {
-	s, err := NewDiscord().NewSession("abc")
-	assert.NilError(t, err)
-	assert.Equal(t, s.Identify.Token, "Bot abc")
-	assert.Equal(t, s.Identify.Intents,
-		discordgo.MakeIntent(discordgo.IntentsGuildMessages))
-}
+// TestFluxerClient verifies that Fluxer clients find the gateway with
+// GET /gateway/bot, connect with Fluxer's API version and without
+// compression, identify with the raw token, and set their status with
+// custom_status.
+func TestFluxerClient(t *testing.T) {
+	gw := newFakeFluxerGateway(t)
+	f := &FluxerAdapter{apiURL: gw.srv.URL + "/api/v1", hc: gw.srv.Client()}
 
-// TestIdentifyProperties ensures that sessions send identify properties
-// without discordgo's original "$" prefixes, which Fluxer rejects with
-// close code 4002. This relies on the patched discordgo in
-// third_party/discordgo.
-func TestIdentifyProperties(t *testing.T) {
-	s, err := (&FluxerAdapter{}).NewSession("abc")
+	c, err := f.NewClient(fluxerTestToken,
+		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagsNone)))
 	assert.NilError(t, err)
+	t.Cleanup(func() { c.Close(t.Context()) })
 
-	b, err := json.Marshal(s.Identify)
-	assert.NilError(t, err)
+	assert.NilError(t, c.OpenGateway(t.Context()))
 
-	var got struct {
-		Properties map[string]any `json:"properties"`
+	q := receive(t, gw.query)
+	assert.Equal(t, q.Get("v"), "1")
+	assert.Equal(t, q.Get("encoding"), "json")
+	assert.Equal(t, q.Get("compress"), "")
+
+	var identify struct {
+		Token string `json:"token"`
 	}
-	assert.NilError(t, json.Unmarshal(b, &got))
-	assert.DeepEqual(t, got.Properties, map[string]any{
-		"os":      s.Identify.Properties.OS,
-		"browser": s.Identify.Properties.Browser,
-		"device":  "",
+	assert.NilError(t, json.Unmarshal(receive(t, gw.identify), &identify))
+	assert.Equal(t, identify.Token, fluxerTestToken)
+
+	assert.NilError(t, f.UpdateStatus(t.Context(), c, "hello"))
+	var presence map[string]any
+	assert.NilError(t, json.Unmarshal(receive(t, gw.presence), &presence))
+	assert.DeepEqual(t, presence, map[string]any{
+		"status":        "online",
+		"custom_status": map[string]any{"text": "hello"},
 	})
 }
 
-// TestFluxerPresenceUpdate verifies that Fluxer statuses are sent as a
-// Presence Update with custom_status, the shape Fluxer's gateway
-// documents, rather than Discord's activities.
+// TestFluxerPresenceUpdate verifies that Fluxer statuses are sent with
+// custom_status, the shape Fluxer's gateway documents, rather than
+// Discord's activities.
 func TestFluxerPresenceUpdate(t *testing.T) {
 	b, err := json.Marshal(newFluxerPresenceUpdate("hello"))
 	assert.NilError(t, err)
@@ -184,10 +301,7 @@ func TestFluxerPresenceUpdate(t *testing.T) {
 	var got map[string]any
 	assert.NilError(t, json.Unmarshal(b, &got))
 	assert.DeepEqual(t, got, map[string]any{
-		"op": float64(3),
-		"d": map[string]any{
-			"status":        "online",
-			"custom_status": map[string]any{"text": "hello"},
-		},
+		"status":        "online",
+		"custom_status": map[string]any{"text": "hello"},
 	})
 }

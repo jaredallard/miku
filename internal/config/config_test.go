@@ -40,7 +40,7 @@ func TestNewDiscord(t *testing.T) {
 		Platform: platform.Discord,
 		Discord: Chat{
 			Token:     "dtoken",
-			ChannelID: "123",
+			ChannelID: 123,
 			Emojis:    defaultDiscordEmojis,
 		},
 		Fluxer: Fluxer{
@@ -69,7 +69,7 @@ func TestNewFluxer(t *testing.T) {
 	assert.Equal(t, c.Fluxer.InstanceURL, "https://fluxer.example")
 	assert.DeepEqual(t, c.Chat(), Chat{
 		Token:     "ftoken",
-		ChannelID: "456",
+		ChannelID: 456,
 		Emojis: map[string]string{
 			"spotify":    "9",
 			"applemusic": defaultFluxerEmojis["applemusic"],
@@ -120,6 +120,14 @@ func TestNewErrors(t *testing.T) {
 				"MIKU_DISCORD_CHANNEL_ID=123",
 			},
 			wantErr: "MIKU_FLUXER_CHANNEL_ID must be set",
+		},
+		{
+			name: "invalid channel id",
+			environ: []string{
+				"MIKU_DISCORD_TOKEN=dtoken",
+				"MIKU_DISCORD_CHANNEL_ID=general",
+			},
+			wantErr: `invalid ID "general"`,
 		},
 	}
 	for _, tc := range tests {

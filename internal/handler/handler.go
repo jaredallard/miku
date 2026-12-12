@@ -27,7 +27,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	"github.com/jaredallard/miku/internal/streamingproviders/applemusic"
@@ -77,10 +79,12 @@ func NewWithProviders(conf *config.Config, logger slogext.Logger,
 	return &Handler{conf, logger, sps}
 }
 
-// EventHandler implements a [discordgo.EventHandler] for handling new
-// messages being sent.
-func (h *Handler) EventHandler(s *discordgo.Session, m *discordgo.MessageCreate) {
+// OnMessageCreate is a disgo event listener for handling new messages
+// being sent.
+func (h *Handler) OnMessageCreate(e *events.MessageCreate) {
 	ctx := context.Background()
+	r := e.Client().Rest
+	m := e.Message
 	if m.ChannelID != h.c.Chat().ChannelID {
 		return // Ignore things not in our channel.
 	}
@@ -105,12 +109,12 @@ func (h *Handler) EventHandler(s *discordgo.Session, m *discordgo.MessageCreate)
 		// If we're an error other than failing to find the original song at
 		// all, report it to the user.
 		if !errors.Is(err, ErrFailedToFindOriginal) {
-			if err := s.MessageReactionAdd(m.ChannelID, m.ID, "❌"); err != nil {
+			if err := r.AddReaction(m.ChannelID, m.ID, "❌"); err != nil {
 				h.log.WithError(err).Error("failed to add reaction")
 			}
-			if _, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-				Content:   fmt.Sprintf("```go\nFailed to process %q: %v\n```", urls[0], err),
-				Reference: replyReference(m),
+			if _, err := r.CreateMessage(m.ChannelID, discord.MessageCreate{
+				Content:          fmt.Sprintf("```go\nFailed to process %q: %v\n```", urls[0], err),
+				MessageReference: replyReference(&m),
 			}); err != nil {
 				h.log.WithError(err).Error("failed to notify user of failure reason")
 			}
@@ -121,7 +125,7 @@ func (h *Handler) EventHandler(s *discordgo.Session, m *discordgo.MessageCreate)
 	}
 
 	// Send a message back to the user.
-	if err := h.sendMessage(s, m, urls, originalSong, alts); err != nil {
+	if err := h.sendMessage(r, &m, urls, originalSong, alts); err != nil {
 		h.log.WithError(err).Error("failed to send message")
 		return
 	}
@@ -162,13 +166,13 @@ func (h *Handler) NewURL(ctx context.Context, urlStr string) (*streamingprovider
 
 // replyReference returns a reference that replies to m.
 //
-// This is used instead of [discordgo.Message.Reference] because that
-// sets fail_if_not_exists, which Fluxer doesn't support. Discord
-// defaults it to true, so the behavior there is unchanged.
-func replyReference(m *discordgo.MessageCreate) *discordgo.MessageReference {
-	return &discordgo.MessageReference{
-		MessageID: m.ID,
-		ChannelID: m.ChannelID,
+// fail_if_not_exists is left unset (and so omitted), as Fluxer doesn't
+// support it. Discord defaults it to true, so the behavior there is
+// unchanged.
+func replyReference(m *discord.Message) *discord.MessageReference {
+	return &discord.MessageReference{
+		MessageID: &m.ID,
+		ChannelID: &m.ChannelID,
 		GuildID:   m.GuildID,
 	}
 }
@@ -191,29 +195,27 @@ func emojiMarkup(identifier, value string) string {
 // (keyed by provider identifier), rather than as buttons. This keeps
 // the reply the same on every platform, as Fluxer doesn't support
 // buttons.
-func buildSongMessage(emojis map[string]string, m *discordgo.MessageCreate,
+func buildSongMessage(emojis map[string]string, m *discord.Message,
 	urls []string, song *streamingproviders.Song,
-	alts []*streamingproviders.Song) *discordgo.MessageSend {
+	alts []*streamingproviders.Song) discord.MessageCreate {
 	// Convert the duration into a human readable format.
 	duration := fmt.Sprintf("%d:%02d", song.Duration/60, song.Duration%60)
 
-	embed := &discordgo.MessageEmbed{
-		Type:        discordgo.EmbedTypeRich,
+	embed := discord.Embed{
+		Type:        discord.EmbedTypeRich,
 		Title:       song.Title,
 		Description: strings.Join(song.Artists, ", "),
 		URL:         song.ProviderURL,
-		Thumbnail: &discordgo.MessageEmbedThumbnail{
+		Thumbnail: &discord.EmbedResource{
 			URL:    song.AlbumArtURL,
 			Height: 50,
 			Width:  50,
 		},
-		Footer: &discordgo.MessageEmbedFooter{
+		Footer: &discord.EmbedFooter{
 			Text: fmt.Sprintf("%s · Duration %s · Shared by @%s",
 				song.Provider.Name, duration, m.Author.Username),
 		},
 	}
-	msg := &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{embed}}
-
 	// Remove URLs from the original message and see if there's still
 	// anything left. If so, we should send it with the message.
 	content := m.Content
@@ -223,6 +225,7 @@ func buildSongMessage(emojis map[string]string, m *discordgo.MessageCreate,
 	content = strings.TrimSpace(content)
 	content = strings.TrimSuffix(content, ":")
 
+	var msg discord.MessageCreate
 	if content != "" {
 		msg.Content = fmt.Sprintf(" > %s: %s", m.Author.Mention(), content)
 	}
@@ -241,17 +244,18 @@ func buildSongMessage(emojis map[string]string, m *discordgo.MessageCreate,
 		}
 		links = append(links, link)
 	}
-	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+	embed.Fields = append(embed.Fields, discord.EmbedField{
 		Name:  "Listen on",
 		Value: strings.Join(links, " · "),
 	})
+	msg.Embeds = []discord.Embed{embed}
 
 	return msg
 }
 
 // sendMessage sends a reply to the original message with information on
 // the current song as well as alternatives.
-func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, urls []string,
+func (h *Handler) sendMessage(r rest.Rest, m *discord.Message, urls []string,
 	song *streamingproviders.Song, alts []*streamingproviders.Song) error {
 	msg := buildSongMessage(h.c.Chat().Emojis, m, urls, song, alts)
 
@@ -262,12 +266,12 @@ func (h *Handler) sendMessage(s *discordgo.Session, m *discordgo.MessageCreate, 
 	}
 
 	h.log.With("message", string(b)).Debug("sending message")
-	if _, err := s.ChannelMessageSendComplex(m.ChannelID, msg); err != nil {
+	if _, err := r.CreateMessage(m.ChannelID, msg); err != nil {
 		return fmt.Errorf("failed to send reply: %w", err)
 	}
 
 	h.log.With("message.id", m.ID).Debug("deleting original message")
-	if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil {
+	if err := r.DeleteMessage(m.ChannelID, m.ID); err != nil {
 		return fmt.Errorf("failed to delete original message: %w", err)
 	}
 

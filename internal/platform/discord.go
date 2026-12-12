@@ -18,9 +18,12 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/gateway"
 )
 
 // _ ensures that DiscordAdapter implements Adapter.
@@ -29,21 +32,26 @@ var _ Adapter = &DiscordAdapter{}
 // DiscordAdapter is an [Adapter] for Discord.
 type DiscordAdapter struct{}
 
-// NewSession implements [Adapter]. Sessions only request the guild
+// NewClient implements [Adapter]. Clients only request the guild
 // messages intent.
-func (*DiscordAdapter) NewSession(token string) (*discordgo.Session, error) {
-	s, err := discordgo.New("Bot " + token)
+func (*DiscordAdapter) NewClient(token string,
+	opts ...bot.ConfigOpt) (*bot.Client, error) {
+	c, err := disgo.New(token, append([]bot.ConfigOpt{
+		bot.WithGatewayConfigOpts(
+			gateway.WithIntents(gateway.IntentGuildMessages),
+		),
+	}, opts...)...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create session: %w", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
-	s.Identify.Intents = discordgo.MakeIntent(discordgo.IntentsGuildMessages)
-	return s, nil
+	return c, nil
 }
 
 // UpdateStatus implements [Adapter].
-func (*DiscordAdapter) UpdateStatus(s *discordgo.Session, text string) error {
-	return s.UpdateCustomStatus(text)
+func (*DiscordAdapter) UpdateStatus(ctx context.Context, c *bot.Client,
+	text string) error {
+	return c.SetPresence(ctx, gateway.WithCustomActivity(text))
 }
 
 // NewDiscord returns an [Adapter] for Discord.

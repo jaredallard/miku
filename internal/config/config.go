@@ -23,8 +23,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/jaredallard/miku/internal/platform"
 )
 
@@ -38,7 +40,7 @@ type Chat struct {
 
 	// ChannelID is the channel where the bot should listen to messages
 	// from.
-	ChannelID string `env:"CHANNEL_ID"`
+	ChannelID snowflake.ID `env:"CHANNEL_ID"`
 
 	// Emojis maps a provider's identifier (e.g., spotify) to the emoji
 	// shown next to its links. Values are either a custom emoji ID or
@@ -137,11 +139,22 @@ func (c *Config) validate() error {
 		errs = append(errs, fmt.Errorf("%sTOKEN must be set", name))
 	}
 
-	if chat.ChannelID == "" {
+	if chat.ChannelID == 0 {
 		errs = append(errs, fmt.Errorf("%sCHANNEL_ID must be set", name))
 	}
 
 	return errors.Join(errs...)
+}
+
+// parseSnowflake parses a snowflake ID (e.g., a channel ID) from an
+// environment variable.
+func parseSnowflake(v string) (any, error) {
+	id, err := snowflake.Parse(v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ID %q: %w", v, err)
+	}
+
+	return id, nil
 }
 
 // New creates a Config from the provided environment variables, in
@@ -150,6 +163,9 @@ func New(environ []string) (*Config, error) {
 	c, err := env.ParseAsWithOptions[Config](env.Options{
 		Prefix:      prefix,
 		Environment: env.ToMap(environ),
+		FuncMap: map[reflect.Type]env.ParserFunc{
+			reflect.TypeFor[snowflake.ID](): parseSnowflake,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)

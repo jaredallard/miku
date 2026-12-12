@@ -19,17 +19,16 @@
 // [Adapter] for each that implements the behavior that differs between
 // them.
 //
-// Fluxer exposes a Discord-compatible API, so miku reuses discordgo for
-// both platforms. discordgo stores its endpoints in package-level
-// variables, so a single process can only talk to one platform at a
-// time.
+// Fluxer exposes a Discord-compatible API, so miku uses disgo for both
+// platforms. Each adapter points its own client at its platform.
 package platform
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
 )
 
 // Platform is a chat platform that miku can connect to.
@@ -62,10 +61,12 @@ func (p *Platform) UnmarshalText(text []byte) error {
 
 // Adapter implements the behavior that differs between platforms.
 type Adapter interface {
-	// NewSession creates a discordgo session that authenticates with the
-	// provided bot token.
-	NewSession(token string) (*discordgo.Session, error)
+	// NewClient creates a disgo client that authenticates with the
+	// provided bot token. opts are applied after the platform's own
+	// options.
+	NewClient(token string, opts ...bot.ConfigOpt) (*bot.Client, error)
 
-	// UpdateStatus sets the custom status of the bot. s must be open.
-	UpdateStatus(s *discordgo.Session, text string) error
+	// UpdateStatus sets the custom status of the bot. c's gateway must be
+	// open.
+	UpdateStatus(ctx context.Context, c *bot.Client, text string) error
 }

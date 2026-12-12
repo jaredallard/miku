@@ -22,11 +22,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
 	"github.com/jaredallard/miku/internal/config"
 	"github.com/jaredallard/miku/internal/handler"
 	"github.com/jaredallard/miku/internal/platform"
@@ -55,27 +58,29 @@ func run(ctx context.Context, conf *config.Config,
 		return fmt.Errorf("unsupported platform %q", conf.Platform)
 	}
 
-	bot, err := pa.NewSession(conf.Chat().Token)
-	if err != nil {
-		return fmt.Errorf("failed to create bot: %w", err)
-	}
-
 	h, err := handler.New(ctx, conf, logger)
 	if err != nil {
 		return fmt.Errorf("failed to create handler: %w", err)
 	}
 
-	// Setup the main handler.
-	bot.AddHandler(h.EventHandler)
+	// miku doesn't read any state, so caches are disabled.
+	client, err := pa.NewClient(conf.Chat().Token,
+		bot.WithLogger(slog.New(logger.GetHandler())),
+		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagsNone)),
+		bot.WithEventListenerFunc(h.OnMessageCreate),
+	)
+	if err != nil {
+		return fmt.Errorf("failed to create bot: %w", err)
+	}
 
 	logger.Info("starting bot")
-	if err := bot.Open(); err != nil {
+	if err := client.OpenGateway(ctx); err != nil {
 		return fmt.Errorf("failed to start bot: %w", err)
 	}
-	defer bot.Close() //nolint:errcheck // Why: Best effort.
+	defer client.Close(context.WithoutCancel(ctx))
 
 	status := fmt.Sprintf("Watching for music links (%s)", version.Version)
-	if err := pa.UpdateStatus(bot, status); err != nil {
+	if err := pa.UpdateStatus(ctx, client, status); err != nil {
 		logger.WithError(err).Warn("failed to update status")
 	}
 

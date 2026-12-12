@@ -18,9 +18,12 @@
 package handler
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/jaredallard/miku/internal/streamingproviders"
 	"gotest.tools/v3/assert"
 )
@@ -51,13 +54,13 @@ func testSongs() (song *streamingproviders.Song,
 }
 
 // testMessage returns a message that shares url along with some text.
-func testMessage(url string) *discordgo.MessageCreate {
-	return &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID:        "10",
-		ChannelID: "20",
+func testMessage(url string) *discord.Message {
+	return &discord.Message{
+		ID:        10,
+		ChannelID: 20,
 		Content:   "listen to this: " + url,
-		Author:    &discordgo.User{ID: "30", Username: "miku"},
-	}}
+		Author:    discord.User{ID: 30, Username: "miku"},
+	}
 }
 
 // TestBuildSongMessage verifies that replies describe the song, carry
@@ -77,7 +80,7 @@ func TestBuildSongMessage(t *testing.T) {
 	assert.Equal(t, msg.Embeds[0].Description, "ryo, Hatsune Miku")
 	assert.Equal(t, msg.Embeds[0].Footer.Text,
 		"Spotify · Duration 4:14 · Shared by @miku")
-	assert.DeepEqual(t, msg.Embeds[0].Fields, []*discordgo.MessageEmbedField{{
+	assert.DeepEqual(t, msg.Embeds[0].Fields, []discord.EmbedField{{
 		Name: "Listen on",
 		Value: "<:applemusic:2> [Apple Music](https://music.apple.com/us/album/x?i=1)" +
 			" · <:spotify:1> [Spotify](https://open.spotify.com/track/abc)",
@@ -118,11 +121,15 @@ func TestBuildSongMessageEmojis(t *testing.T) {
 // message without fail_if_not_exists, which Fluxer doesn't accept.
 func TestReplyReference(t *testing.T) {
 	m := testMessage("")
-	m.GuildID = "40"
+	m.GuildID = new(snowflake.ID(40))
 
-	assert.DeepEqual(t, replyReference(m), &discordgo.MessageReference{
-		MessageID: "10",
-		ChannelID: "20",
-		GuildID:   "40",
+	assert.DeepEqual(t, replyReference(m), &discord.MessageReference{
+		MessageID: new(snowflake.ID(10)),
+		ChannelID: new(snowflake.ID(20)),
+		GuildID:   new(snowflake.ID(40)),
 	})
+
+	b, err := json.Marshal(replyReference(m))
+	assert.NilError(t, err)
+	assert.Assert(t, !strings.Contains(string(b), "fail_if_not_exists"), string(b))
 }
