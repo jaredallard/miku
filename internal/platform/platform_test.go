@@ -112,6 +112,8 @@ func TestNewFluxer(t *testing.T) {
 	assert.Equal(t, discordgo.EndpointAPI, "https://fluxer.example/api/v1/")
 	assert.Equal(t, discordgo.EndpointGatewayBot,
 		"https://fluxer.example/api/v1/gateway/bot")
+	// Fluxer doesn't serve GET /gateway, which Open uses.
+	assert.Equal(t, discordgo.EndpointGateway, discordgo.EndpointGatewayBot)
 	assert.Equal(t, discordgo.EndpointChannelMessages("1"),
 		"https://fluxer.example/api/v1/channels/1/messages")
 	assert.Equal(t, discordgo.EndpointMessageReaction("1", "2", "x", "@me"),

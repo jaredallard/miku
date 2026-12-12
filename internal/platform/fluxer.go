@@ -225,5 +225,10 @@ func NewFluxer(ctx context.Context, hc *http.Client,
 		"/"
 	setEndpoints(api, cdn)
 
+	// discordgo's Open finds the gateway with Discord's unauthenticated
+	// GET /gateway, which Fluxer doesn't serve. GET /gateway/bot returns
+	// the same "url" field, so use it instead.
+	discordgo.EndpointGateway = discordgo.EndpointGatewayBot
+
 	return &FluxerAdapter{}, nil
 }
