@@ -51,4 +51,4 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-replace github.com/disgoorg/disgo => git.rgst.io/jaredallard/disgo v0.20.0-jaredallard.1
+replace github.com/disgoorg/disgo => git.rgst.io/jaredallard/disgo v0.20.0-jaredallard.3
